@@ -59,6 +59,8 @@ enum Message {
     Shown(bool),
     Measured(Size),
     Files(String, Vec<String>),
+    /// The installed apps, looked up again each time the panel opens.
+    Apps(Vec<App>),
     Agent(AgentEvent),
     /// The account the agent can use, if any.
     Account(Option<Provider>),
@@ -970,7 +972,9 @@ impl Launcher {
                     Task::none()
                 };
                 self.load_bookmarks();
-                Task::batch([self.reload(), self.show(), self.check_account(), check])
+                let apps = Task::future(tokio::task::spawn_blocking(search::apps))
+                    .then(|found| found.map_or_else(|_| Task::none(), |apps| Task::done(Message::Apps(apps))));
+                Task::batch([self.reload(), self.show(), self.check_account(), check, apps])
             }
             Message::Spotlight(taken) => {
                 if !taken && self.spotlight {
@@ -1052,6 +1056,16 @@ impl Launcher {
                 }
                 self.rebuild();
                 operation::focus(node::INPUT).chain(operation::move_cursor_to_end(node::INPUT))
+            }
+            Message::Apps(apps) if apps == self.apps => Task::none(),
+            Message::Apps(apps) => {
+                // An app that came or went may have left an old icon, or none, under its path.
+                for app in self.apps.iter().filter(|app| !apps.contains(app)).chain(apps.iter().filter(|app| !self.apps.contains(app))) {
+                    self.icons.remove(&app.path);
+                }
+                self.apps = apps;
+                self.rebuild();
+                Task::done(Message::Warm)
             }
             Message::Files(query, found) => {
                 if query != self.query.trim() {
