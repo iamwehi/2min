@@ -13,6 +13,8 @@ scripts/bundle.sh      # target/2min.app, without a Dock icon
 | --- | --- |
 | `saf` | find apps and files |
 | `12*(3+4)` | calculate, `↵` copies |
+| `20 august 2027 + 768 days`, `20.08.27 + 8228 hours`, `20 august - today` | calculate with dates; numeric dates are day first |
+| `8228 hours in weeks days hours`, `days until 20 august` | convert lengths of time |
 | `@make it compact` | change the interface |
 | `@`, then ↓ and ↵ | open an earlier session full size (↑↓ scroll, esc goes back), or start a new one |
 | `@undo`, `@stop` | undo the last change, stop the agent or a sign-in |

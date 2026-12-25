@@ -13,6 +13,7 @@ path = "src/main.rs"
 iced = { version = "0.14", features = ["tokio", "image", "advanced"] }
 mlua = { version = "0.12", features = ["luau", "vendored", "serde", "send"] }
 global-hotkey = "0.11"
+jiff = "0.2"
 nanocode = { git = "https://github.com/nanocodexyz/nanocode", rev = "20fae7a65392ba6adbe94786cd5c23451c1d6228", default-features = false, features = ["codex", "antigravity"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 nanocode-executor = { git = "https://github.com/nanocodexyz/nanocode", rev = "20fae7a65392ba6adbe94786cd5c23451c1d6228" }

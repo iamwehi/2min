@@ -1,6 +1,7 @@
 //! 2min: a launcher whose interface you can rewrite by asking.
 mod accounts;
 mod agent;
+mod dates;
 #[cfg(debug_assertions)]
 mod drive;
 mod lua;
@@ -366,6 +367,17 @@ impl Launcher {
                 ..Default::default()
             };
             self.results.push((item, Run::Copy(value)));
+        } else if let Some(rows) = dates::calculate(&query, dates::now()) {
+            self.results.extend(rows.into_iter().map(|(value, subtitle)| {
+                let item = Item {
+                    title: value.clone(),
+                    subtitle: Some(subtitle),
+                    glyph: Some("=".into()),
+                    kind: "calc",
+                    ..Default::default()
+                };
+                (item, Run::Copy(value))
+            }));
         }
         for app in search::match_apps(&self.apps, &query, &self.usage, 5) {
             let item = Item {
