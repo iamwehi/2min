@@ -260,7 +260,9 @@ pub fn window_event(
                     // TODO: Fix inconsistent API on Wasm
                     event.text
                 }
-            }.filter(|text| !text.as_str().chars().any(is_private_use));
+            }.filter(|text| !text.as_str().chars().any(is_private_use))
+            // 2min: a Command shortcut types nothing. Without this, Command-Z also puts a "z" in the field.
+            .filter(|_| !modifiers.super_key());
 
             let winit::event::KeyEvent {
                 state,

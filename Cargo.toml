@@ -29,6 +29,6 @@ objc2-app-kit = "0.3"
 [profile.dev.package."*"]
 opt-level = 1
 
-# iced_winit 0.14.1 with one change: it does not draw into a hidden window (search for "2min:").
+# iced_winit 0.14.1 with two changes: it does not draw into a hidden window, and Command shortcuts type nothing (search for "2min:").
 [patch.crates-io]
 iced_winit = { path = "vendor/iced_winit" }

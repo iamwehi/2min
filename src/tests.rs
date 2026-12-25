@@ -156,3 +156,23 @@ fn better_matches_rank_higher() {
     assert!(score("Visual Studio Code", "vsc").is_some());
     assert!(score("Safari", "xyz").is_none());
 }
+
+#[test]
+fn every_emoji_has_a_picture() {
+    let blank = |text: &str| crate::platform::emoji(text).is_none_or(|pixels| pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0));
+    assert!(blank(" "));
+    let lines = include_str!("../assets/emoji.tsv").lines();
+    let missing: Vec<_> = lines.filter_map(|line| line.split('\t').next()).filter(|emoji| blank(emoji)).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn a_damaged_bookmarks_file_is_not_taken_for_an_empty_one() {
+    let (scratch, store) = Scratch::new();
+    assert_eq!(store.bookmarks().unwrap(), []);
+    let list = [crate::bookmarks::Bookmark { title: "a".into(), url: "https://a.org".into() }];
+    store.save_bookmarks(&list).unwrap();
+    assert_eq!(store.bookmarks().unwrap(), list);
+    std::fs::write(scratch.0.join("bookmarks.json"), "[{").unwrap();
+    assert!(store.bookmarks().is_err());
+}

@@ -6,10 +6,10 @@ use iced::Size;
 use iced::window::Window;
 use iced::window::raw_window_handle::RawWindowHandle;
 use objc2::rc::Retained;
-use objc2::runtime::AnyClass;
+use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 use crate::lua::{Glass, GlassStyle};
 
@@ -198,6 +198,27 @@ pub fn icon(path: &str) -> Option<Vec<u8>> {
         return None;
     }
     let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
+    draw(|frame| icon.drawInRect(frame))
+}
+
+/// An emoji as macOS draws it. The text engine of iced takes many of them apart.
+pub fn emoji(text: &str) -> Option<Vec<u8>> {
+    let text = NSString::from_str(text);
+    let font = NSFont::systemFontOfSize(ICON as f64 * 0.75);
+    // SAFETY: the name is a constant of AppKit, and the value is the font it asks for.
+    let style = unsafe { NSDictionary::from_slices(&[NSFontAttributeName], &[font.as_ref() as &AnyObject]) };
+    draw(|frame| {
+        // SAFETY: the attributes have the right types, see above.
+        unsafe {
+            let size = text.sizeWithAttributes(Some(&style));
+            let at = NSPoint::new((frame.size.width - size.width) / 2.0, (frame.size.height - size.height) / 2.0);
+            text.drawAtPoint_withAttributes(at, Some(&style));
+        }
+    })
+}
+
+/// Pixels of whatever `paint` draws into a square of ICON points.
+fn draw(paint: impl FnOnce(NSRect)) -> Option<Vec<u8>> {
     let side = ICON as isize;
     // SAFETY: a null plane pointer asks AppKit to allocate the pixels itself.
     let bitmap = unsafe {
@@ -209,7 +230,7 @@ pub fn icon(path: &str) -> Option<Vec<u8>> {
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&context));
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(ICON as f64, ICON as f64));
-    icon.drawInRect(frame);
+    paint(frame);
     context.flushGraphics();
     NSGraphicsContext::restoreGraphicsState_class();
     let data = bitmap.bitmapData();

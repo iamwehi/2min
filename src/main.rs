@@ -1,9 +1,11 @@
 //! 2min: a launcher whose interface you can rewrite by asking.
 mod accounts;
 mod agent;
+mod bookmarks;
 mod dates;
 #[cfg(debug_assertions)]
 mod drive;
+mod emoji;
 mod lua;
 mod node;
 mod platform;
@@ -24,6 +26,7 @@ use iced::{Color, Element, Font, Size, Subscription, Task, Theme, window};
 
 use accounts::{Login, LoginEvent, Provider};
 use agent::{Assistant, Event as AgentEvent};
+use bookmarks::Bookmark;
 use lua::{Glass, AgentState, Host, Item, PluginAction, SessionState, ViewState};
 use node::{Action, Node, Press};
 use search::App;
@@ -37,6 +40,12 @@ const MAX_HEIGHT: f32 = 720.0;
 /// How long typing must pause before the panel shrinks.
 const SETTLE: Duration = Duration::from_millis(200);
 const MAX_SESSIONS: usize = 6;
+const MAX_BOOKMARKS: usize = 4;
+const MAX_EMOJI: usize = 10;
+/// How the notice after deleting a bookmark starts. It goes away with the next letter.
+const DELETED: &str = "Deleted “";
+/// Marks an icon that is an emoji and not the path of a file.
+const EMOJI: &str = "emoji:";
 const MAX_FILES: usize = 4;
 
 #[derive(Debug, Clone)]
@@ -71,6 +80,9 @@ enum Run {
     App(String),
     File(String),
     Copy(String),
+    /// Copied too, and counted, so the most used come first.
+    Emoji(String),
+    Bookmark(bookmarks::Row),
     Plugin { plugin: String, source: String, action: PluginAction },
     Login(Provider),
     /// None starts a new one.
@@ -99,6 +111,9 @@ struct Launcher {
     usage: HashMap<String, u32>,
     /// "@" switches this on; it is not part of the query.
     asking: bool,
+    bookmarks: Vec<Bookmark>,
+    /// The bookmark deleted last and its place, for Command-Z.
+    deleted: Option<(usize, Bookmark)>,
     sessions: Sessions,
     /// Whether the current session is open for reading, over the whole window.
     opened: bool,
@@ -188,6 +203,8 @@ impl Launcher {
             agent: AgentState::default(),
             apps: search::apps(),
             asking: false,
+            bookmarks: Vec::new(),
+            deleted: None,
             sessions,
             opened: false,
             query: String::new(),
@@ -217,6 +234,7 @@ impl Launcher {
             typed: Instant::now(),
         };
         state.register_hotkeys();
+        state.load_bookmarks();
         state.rebuild();
         let account = state.check_account();
         (state, Task::batch([open.map(|_| Message::Opened), account]))
@@ -358,6 +376,25 @@ impl Launcher {
         if query.is_empty() || self.agent_mode() {
             return;
         }
+        if let Some(picks) = emoji::search(&query, &self.usage, MAX_EMOJI)
+            && (!picks.is_empty() || emoji::only(&query))
+        {
+            self.results.extend(picks.into_iter().map(|pick| {
+                let item = Item {
+                    title: pick.title,
+                    subtitle: Some(pick.subtitle),
+                    icon: (!pick.kaomoji).then(|| format!("{EMOJI}{}", pick.text)),
+                    glyph: Some(if pick.kaomoji { "ツ".into() } else { pick.text.clone() }),
+                    kind: if pick.kaomoji { "kaomoji" } else { "emoji" },
+                };
+                (item, Run::Emoji(pick.text))
+            }));
+            return;
+        }
+        if let Some(rows) = bookmarks::command(&query, &self.bookmarks, &self.usage) {
+            self.results.extend(rows.into_iter().map(bookmark_row));
+            return;
+        }
         if let Some(value) = search::calculate(&query) {
             let item = Item {
                 title: value.clone(),
@@ -379,7 +416,8 @@ impl Launcher {
                 (item, Run::Copy(value))
             }));
         }
-        for app in search::match_apps(&self.apps, &query, &self.usage, 5) {
+        let mut ranked = Vec::new();
+        for (score, app) in search::match_apps(&self.apps, &query, &self.usage, 5) {
             let item = Item {
                 title: app.name,
                 subtitle: Some("Application".into()),
@@ -387,8 +425,12 @@ impl Launcher {
                 kind: "app",
                 ..Default::default()
             };
-            self.results.push((item, Run::App(app.path)));
+            ranked.push((score, (item, Run::App(app.path))));
         }
+        let marks = bookmarks::find(&self.bookmarks, &query, &self.usage).into_iter().take(MAX_BOOKMARKS);
+        ranked.extend(marks.map(|(score, mark)| (score, bookmark_row(bookmarks::Row::Open(mark.clone())))));
+        ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        self.results.extend(ranked.into_iter().map(|(_, row)| row));
         for plugin in &self.host.plugins {
             match plugin.search(&query) {
                 Ok(items) => self.results.extend(items.into_iter().take(5).map(|item| {
@@ -466,6 +508,92 @@ impl Launcher {
             };
             self.results.push((item, Run::Session(None)));
         }
+    }
+
+    /// Also picks up what was edited by hand.
+    fn load_bookmarks(&mut self) {
+        match self.store.bookmarks() {
+            Ok(list) => {
+                self.bookmarks = list;
+                if self.notice.as_ref().is_some_and(|notice| notice.starts_with("bookmarks.json")) {
+                    self.notice = None;
+                }
+            }
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// Changes the list as it is on disk. Returns whether that worked.
+    fn change_bookmarks(&mut self, change: impl FnOnce(&mut Vec<Bookmark>)) -> bool {
+        let saved = self.store.bookmarks().and_then(|mut list| {
+            change(&mut list);
+            self.store.save_bookmarks(&list)?;
+            Ok(list)
+        });
+        match saved {
+            Ok(list) => {
+                self.bookmarks = list;
+                true
+            }
+            Err(error) => {
+                self.notice = Some(format!("Could not save the bookmarks: {error}"));
+                false
+            }
+        }
+    }
+
+    fn run_bookmark(&mut self, row: bookmarks::Row) -> Task<Message> {
+        use bookmarks::{Row, same};
+        let query = match row {
+            Row::Open(mark) => {
+                self.count(&mark.url);
+                return self.act(PluginAction::Open(mark.url));
+            }
+            Row::Delete(mark) => {
+                let mut deleted = None;
+                let saved = self.change_bookmarks(|list| {
+                    deleted = list.iter().position(|other| same(&other.url, &mark.url)).map(|at| (at, list.remove(at)));
+                });
+                if saved {
+                    self.notice = Some(format!("{DELETED}{}”. ⌘Z brings it back.", mark.title));
+                    self.deleted = deleted;
+                }
+                self.rebuild();
+                return Task::none();
+            }
+            Row::Add(mark) | Row::Rename(mark) => {
+                // The new bookmark in the list is the confirmation.
+                let query = format!("bm {}", mark.title);
+                let saved = self.change_bookmarks(|list| match list.iter_mut().find(|old| same(&old.url, &mark.url)) {
+                    Some(old) => old.title = mark.title,
+                    None => list.push(mark),
+                });
+                if !saved {
+                    return Task::none();
+                }
+                query
+            }
+            Row::Hint => "bm ".into(),
+        };
+        self.set_query(query);
+        self.rebuild();
+        operation::focus(node::INPUT).chain(operation::move_cursor_to_end(node::INPUT))
+    }
+
+    fn restore_bookmark(&mut self) {
+        let Some((at, mark)) = self.deleted.take() else { return };
+        let again = mark.clone();
+        let saved = self.change_bookmarks(|list| {
+            if !list.iter().any(|other| bookmarks::same(&other.url, &mark.url)) {
+                list.insert(at.min(list.len()), mark);
+            }
+        });
+        if saved {
+            self.notice = None;
+        } else {
+            self.deleted = Some((at, again));
+        }
+        self.rebuild();
     }
 
     fn save_sessions(&mut self) {
@@ -653,6 +781,9 @@ impl Launcher {
 
     fn set_query(&mut self, query: String) {
         self.query = query;
+        if self.notice.as_ref().is_some_and(|notice| notice.starts_with(DELETED)) {
+            self.notice = None;
+        }
         self.selected = 0;
         self.typed = Instant::now();
         // Files that still match stay in place until the new search answers.
@@ -735,16 +866,26 @@ impl Launcher {
         Task::batch([end, Task::run(self.assistant.prompt(provider, id, earlier, request), Message::Agent)])
     }
 
+    /// Remembers a use, which moves it up in later searches.
+    fn count(&mut self, key: &str) {
+        *self.usage.entry(key.to_owned()).or_default() += 1;
+        if let Err(error) = self.store.save_usage(&self.usage) {
+            eprintln!("2min: usage: {error}");
+        }
+    }
+
     fn run(&mut self, index: usize) -> Task<Message> {
         let Some((_, run)) = self.results.get(index).cloned() else { return Task::none() };
         match run {
             Run::App(path) => {
-                *self.usage.entry(path.clone()).or_default() += 1;
-                if let Err(error) = self.store.save_usage(&self.usage) {
-                    eprintln!("2min: usage: {error}");
-                }
+                self.count(&path);
                 self.act(PluginAction::Open(path))
             }
+            Run::Emoji(text) => {
+                self.count(&text);
+                self.act(PluginAction::Copy(text))
+            }
+            Run::Bookmark(row) => self.run_bookmark(row),
             Run::File(path) => self.act(PluginAction::Open(path)),
             Run::Copy(value) => self.act(PluginAction::Copy(value)),
             Run::Plugin { plugin, source, action } => {
@@ -828,6 +969,7 @@ impl Launcher {
                 } else {
                     Task::none()
                 };
+                self.load_bookmarks();
                 Task::batch([self.reload(), self.show(), self.check_account(), check])
             }
             Message::Spotlight(taken) => {
@@ -871,7 +1013,10 @@ impl Launcher {
             }
             Message::Key(_) => Task::none(),
             Message::Undo if self.agent_mode() => self.undo(),
-            Message::Undo => Task::none(),
+            Message::Undo => {
+                self.restore_bookmark();
+                Task::none()
+            }
             Message::Ui(Action::Query(query)) => {
                 self.searching = None;
                 if self.asking && query.is_empty() && self.query.is_empty() {
@@ -886,7 +1031,7 @@ impl Launcher {
                 }
                 self.rebuild();
                 let query = self.query.trim().to_owned();
-                if self.agent_mode() || query.chars().count() < 3 {
+                if self.agent_mode() || query.chars().count() < 3 || emoji::only(&query) {
                     return Task::none();
                 }
                 let (search, handle) = Task::perform(search::files(query.clone(), MAX_FILES), move |found| {
@@ -1122,9 +1267,26 @@ fn open_page(url: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+fn bookmark_row(row: bookmarks::Row) -> (Item, Run) {
+    use bookmarks::Row;
+    let (glyph, title, subtitle) = match &row {
+        Row::Open(mark) => ("★", mark.title.clone(), bookmarks::short(&mark.url).to_owned()),
+        Row::Add(mark) => ("+", format!("Add bookmark “{}”", mark.title), mark.url.clone()),
+        Row::Rename(mark) => ("+", format!("Rename bookmark to “{}”", mark.title), mark.url.clone()),
+        Row::Delete(mark) => ("−", format!("Delete “{}”", mark.title), mark.url.clone()),
+        Row::Hint => ("+", "Add a bookmark".into(), "Type its address, then a name: bm github.com code".into()),
+    };
+    let item = Item { title, subtitle: Some(subtitle), glyph: Some(glyph.into()), kind: "bookmark", ..Default::default() };
+    (item, Run::Bookmark(row))
+}
+
 fn load_icon(path: &str) -> Option<image::Handle> {
     let side = u32::try_from(platform::ICON).ok()?;
-    platform::icon(path).map(|pixels| image::Handle::from_rgba(side, side, pixels))
+    let pixels = match path.strip_prefix(EMOJI) {
+        Some(emoji) => platform::emoji(emoji),
+        None => platform::icon(path),
+    };
+    pixels.map(|pixels| image::Handle::from_rgba(side, side, pixels))
 }
 
 fn file_name(path: &str) -> &str {

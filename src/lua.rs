@@ -282,6 +282,8 @@ fn samples() -> Vec<ViewState> {
         item("Example", "app", true),
         item("notes.txt", "file", true),
         item("42", "calc", false),
+        item("Crab", "emoji", false),
+        item("Hacker News", "bookmark", false),
         item(&"A very long title ".repeat(12), "plugin", false),
     ];
     let agent = |running, status: &str, reply: &str| ViewState {
@@ -303,7 +305,7 @@ fn samples() -> Vec<ViewState> {
         blank.clone(),
         ViewState { dark: false, ..blank.clone() },
         ViewState { query: "ex".into(), results: many.clone(), ..blank.clone() },
-        ViewState { query: "ex".into(), results: many, selected: 4, dark: false, ..blank.clone() },
+        ViewState { query: "ex".into(), results: many, selected: 6, dark: false, ..blank.clone() },
         agent(false, "", ""),
         agent(true, "Editing init.lua", ""),
         agent(false, "", "Made it blue."),

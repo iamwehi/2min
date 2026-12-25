@@ -78,7 +78,7 @@ pub fn score(name: &str, query: &str) -> Option<u32> {
     query.chars().all(|q| rest.any(|n| n == q)).then_some(100 + brevity)
 }
 
-pub fn match_apps(apps: &[App], query: &str, usage: &HashMap<String, u32>, limit: usize) -> Vec<App> {
+pub fn match_apps(apps: &[App], query: &str, usage: &HashMap<String, u32>, limit: usize) -> Vec<(u32, App)> {
     let mut ranked: Vec<_> = apps
         .iter()
         .filter_map(|app| {
@@ -87,7 +87,7 @@ pub fn match_apps(apps: &[App], query: &str, usage: &HashMap<String, u32>, limit
         })
         .collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    ranked.into_iter().take(limit).map(|(_, app)| app.clone()).collect()
+    ranked.into_iter().take(limit).map(|(score, app)| (score, app.clone())).collect()
 }
 
 /// Apps are listed separately; the rest is what tools generate rather than what people open.

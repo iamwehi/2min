@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
+use crate::bookmarks::Bookmark;
 use crate::sessions::Session;
 
 pub type Files = BTreeMap<String, String>;
@@ -224,6 +225,19 @@ impl Store {
 
     pub fn save_usage(&self, usage: &HashMap<String, u32>) -> io::Result<()> {
         write(&self.root.join("usage.json"), &serde_json::to_string(usage)?)
+    }
+
+    /// An error if the file is damaged, so that it is never replaced by an empty list.
+    pub fn bookmarks(&self) -> io::Result<Vec<Bookmark>> {
+        match fs::read_to_string(self.root.join("bookmarks.json")) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| io::Error::other(format!("bookmarks.json: {e}"))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn save_bookmarks(&self, bookmarks: &[Bookmark]) -> io::Result<()> {
+        write(&self.root.join("bookmarks.json"), &serde_json::to_string_pretty(bookmarks)?)
     }
 
     pub fn sessions(&self) -> Vec<Session> {
